@@ -1,0 +1,26 @@
+[Unit]
+Description=ClawClip Core API
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/ClawClip/core
+ExecStart=%h/.local/node-v24.22.1-linux-x64/bin/node src/server.mjs
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/share/clawclip
+RestrictAddressFamilies=AF_UNIX AF_INET
+LoadCredential=agent-credentials.json:%h/.config/clawclip/agent-credentials.json
+Environment=CLAWCLIP_AGENT_CREDENTIALS_FILE=%d/agent-credentials.json
+Environment=CLAWCLIP_DATABASE_PATH=%h/.local/share/clawclip/clawclip.sqlite
+Environment=CLAWCLIP_PORT=4317
+Environment=CLAWCLIP_OPENCLAW_CLI=%h/.local/node-v24.22.1-linux-x64/lib/node_modules/openclaw/openclaw.mjs
+Environment=CLAWCLIP_OPENCLAW_BIN=%h/.local/node-v24.22.1-linux-x64/bin/openclaw
+
+[Install]
+WantedBy=default.target
