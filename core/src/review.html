@@ -48,6 +48,11 @@
         <button class="nav-item" id="nav-chat" type="button"><span class="nav-icon">◉</span> Agenten-Chat</button>
         <button class="nav-item" id="nav-review" type="button"><span class="nav-icon">✓</span> Freigabe-Inbox <span id="nav-count" class="nav-count">0</span></button>
       </nav>
+      <div class="sidebar-organizations">
+        <div class="section-label"><span>ORGANISATIONEN</span><span id="organization-total">0</span></div>
+        <div id="organization-links" class="organization-links"></div>
+        <p id="no-organizations" class="sidebar-empty hidden">Keine Organisationen freigegeben.</p>
+      </div>
       <div class="sidebar-projects">
         <div class="section-label"><span>DEINE PROJEKTE</span><span id="project-total">0</span></div>
         <div id="project-links" class="project-links"></div>
@@ -62,7 +67,7 @@
     <main class="main-content">
       <header class="topbar">
         <div class="breadcrumbs"><span>Workspace</span><span class="crumb-separator">/</span><strong id="breadcrumb-current">Übersicht</strong></div>
-        <div class="topbar-right"><label class="search-box"><span aria-hidden="true">⌕</span><input id="workspace-search" type="search" placeholder="Projekte, Agenten, Vorschläge …" aria-label="Workspace durchsuchen"></label><button id="theme-toggle" class="theme-toggle" type="button" aria-label="Darstellung wechseln" title="Darstellung wechseln">☾</button><span class="live-pill"><span></span> LIVE</span><span class="topbar-divider"></span><span class="session-label">Sitzung · 30 Min.</span></div>
+        <div class="topbar-right"><label class="search-box"><span aria-hidden="true">⌕</span><input id="workspace-search" type="search" placeholder="Organisationen, Projekte, Agenten, Vorschläge …" aria-label="Workspace durchsuchen"></label><button id="theme-toggle" class="theme-toggle" type="button" aria-label="Darstellung wechseln" title="Darstellung wechseln">☾</button><span class="live-pill"><span></span> LIVE</span><span class="topbar-divider"></span><span class="session-label">Sitzung · 30 Min.</span></div>
       </header>
 
       <section id="dashboard-view" class="page-content">
@@ -107,6 +112,24 @@
           <div id="queue-empty" class="empty-state"><div class="empty-illustration calm"><span>✓</span></div><h3>Alles erledigt</h3><p>Es gibt gerade keine offenen Vorschläge.</p></div>
         </section>
         <footer class="page-footer"><span>ClawClip Core · Agentenarbeit bleibt bis zu deiner Freigabe unverändert.</span><span>LOKALE VORSCHAU</span></footer>
+      </section>
+      <section id="organization-view" class="page-content organization-view hidden">
+        <div class="page-heading">
+          <div><p class="eyebrow">CLAWCLIP · ORGANISATION</p><h1 id="organization-heading">Organisation</h1><p class="page-subtitle">Unternehmen, CEO-Zuordnung und deine freigegebenen Projekte.</p></div>
+          <button id="organization-back" class="button secondary" type="button">← Übersicht</button>
+        </div>
+        <article class="content-panel organization-card">
+          <p class="eyebrow">ORGANISATION</p>
+          <strong id="organization-name" class="organization-name"></strong>
+          <span id="organization-id" class="organization-id"></span>
+          <div class="organization-ceo"><span class="organization-ceo-icon">CEO</span><span><small>CEO · Organisationsrolle</small><strong id="organization-ceo-name"></strong></span></div>
+          <div class="organization-team"><p class="eyebrow">WEITERE ZUSTÄNDIGKEITEN</p><div id="organization-roles" class="organization-roles" aria-live="polite"></div></div>
+        </article>
+        <section class="content-panel organization-projects-panel">
+          <div class="panel-heading"><div><p class="eyebrow">PROJEKTZUGRIFF</p><h2>Freigegebene Projekte</h2><p>Es erscheinen nur Projekte, für die dein Reviewer-Zugang berechtigt ist.</p></div><span id="organization-project-count" class="count-chip">0 Projekte</span></div>
+          <div id="organization-projects" class="organization-projects"></div>
+          <div id="organization-projects-empty" class="empty-state hidden"><div class="empty-illustration"><span>◫</span></div><h3>Keine Projekte freigegeben</h3><p>Für diese Organisation sind deinem Zugang aktuell keine Projekte freigegeben.</p></div>
+        </section>
       </section>
       <p id="message" class="toast-message" role="status" aria-live="polite"></p>
     </main>
