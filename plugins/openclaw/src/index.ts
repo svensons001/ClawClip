@@ -13,6 +13,8 @@ type Task = {
   id: string;
   title: string;
   status: string;
+  projectId: string;
+  version: number;
   projectName?: string;
 };
 
@@ -127,6 +129,8 @@ function parseTasks(input: unknown): Task[] {
       row.title.length > 500 ||
       typeof row.status !== "string" ||
       row.status.length > 64 ||
+      typeof row.projectId !== "string" || row.projectId.length > 128 ||
+      !Number.isInteger(row.version) || Number(row.version) < 0 ||
       (row.projectName !== undefined && (typeof row.projectName !== "string" || row.projectName.length > 200))
     ) {
       throw new Error("ClawClip returned a task with invalid fields.");
@@ -136,6 +140,8 @@ function parseTasks(input: unknown): Task[] {
       id: row.id,
       title: row.title,
       status: row.status,
+      projectId: row.projectId,
+      version: Number(row.version),
       ...(typeof row.projectName === "string" ? { projectName: row.projectName } : {}),
     };
   });
@@ -199,6 +205,8 @@ const taskOutputSchema = Type.Object({
       id: Type.String(),
       title: Type.String(),
       status: Type.String(),
+      projectId: Type.String(),
+      version: Type.Integer({ minimum: 0 }),
       projectName: Type.Optional(Type.String()),
     }),
   ),

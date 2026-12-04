@@ -11,7 +11,7 @@ const DEFAULT_PORT = 4317;
 const MAX_LIMIT = 50;
 const MAX_BODY_BYTES = 32 * 1024;
 const MAX_CHAT_PROMPT_BYTES = 12 * 1024;
-const MAX_CHAT_RESPONSE_BYTES = 32 * 1024;
+const MAX_CHAT_RESPONSE_BYTES = 32000;
 const MAX_CHAT_TURN_MS = 120_000;
 const REVIEWER_SESSION_TTL_MS = 30 * 60 * 1000;
 const MAX_REVIEWER_SESSIONS = 256;
@@ -33,6 +33,11 @@ const PROPOSAL_CAPABILITIES = new Set(["tasks.propose.create", "tasks.propose.up
 const REVIEW_CAPABILITY = "task_proposals.review";
 const CHAT_CAPABILITY = "agent_chat.send";
 const HUMAN_CAPABILITIES = new Set([REVIEW_CAPABILITY, CHAT_CAPABILITY]);
+const ORGANIZATION_READ_CAPABILITY = "organizations.read";
+const ORGANIZATION_CREATE_CAPABILITY = "organizations.create";
+const ORGANIZATION_ROLE_ASSIGN_CAPABILITY = "organization_roles.assign";
+const ORGANIZATION_ASSIGNABLE_ROLES = new Set(["INTERNET_RESEARCH_AGENT", "SECURITY_AGENT"]);
+const HUMAN_GLOBAL_CAPABILITIES = new Set([ORGANIZATION_READ_CAPABILITY, ORGANIZATION_CREATE_CAPABILITY, ORGANIZATION_ROLE_ASSIGN_CAPABILITY]);
 const TASK_STATUSES = new Set(["open", "in_progress", "blocked", "done"]);
 const STATUS_TRANSITIONS = {
   open: new Set(["in_progress", "blocked"]),
@@ -73,6 +78,37 @@ const MIGRATION_4 = [
   "ALTER TABLE human_project_grants_v4 RENAME TO human_project_grants;",
   "CREATE TABLE IF NOT EXISTS reviewer_chat_messages (id TEXT PRIMARY KEY, principal_id TEXT NOT NULL REFERENCES human_credentials(principal_id), project_id TEXT NOT NULL REFERENCES projects(id), agent_id TEXT NOT NULL REFERENCES agent_credentials(agent_id), role TEXT NOT NULL CHECK (role IN ('user', 'assistant')), content TEXT NOT NULL CHECK (length(content) <= 32000), created_at TEXT NOT NULL);",
   "CREATE INDEX IF NOT EXISTS reviewer_chat_history_idx ON reviewer_chat_messages (principal_id, project_id, agent_id, created_at, id);",
+].join("\n");
+
+const MIGRATION_5 = [
+  "CREATE TABLE IF NOT EXISTS organizations (id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, created_by_principal_id TEXT REFERENCES principals(id), create_idempotency_key TEXT, create_request_sha256 TEXT, created_at TEXT NOT NULL, CHECK ((create_idempotency_key IS NULL AND create_request_sha256 IS NULL) OR (create_idempotency_key IS NOT NULL AND create_request_sha256 IS NOT NULL)));",
+  "CREATE UNIQUE INDEX IF NOT EXISTS organizations_creator_idempotency_idx ON organizations (created_by_principal_id, create_idempotency_key) WHERE create_idempotency_key IS NOT NULL;",
+  "CREATE TABLE IF NOT EXISTS organization_role_assignments (id TEXT PRIMARY KEY, organization_id TEXT NOT NULL REFERENCES organizations(id), principal_id TEXT NOT NULL REFERENCES principals(id), role_name TEXT NOT NULL CHECK (role_name = 'CEO'), assigned_by_principal_id TEXT NOT NULL REFERENCES principals(id), created_at TEXT NOT NULL, revoked_at TEXT);",
+  "CREATE UNIQUE INDEX IF NOT EXISTS organization_one_active_ceo_idx ON organization_role_assignments (organization_id, role_name) WHERE revoked_at IS NULL;",
+  "CREATE INDEX IF NOT EXISTS organization_role_assignments_principal_idx ON organization_role_assignments (principal_id, organization_id);",
+  "CREATE TABLE IF NOT EXISTS human_global_grants (principal_id TEXT NOT NULL REFERENCES human_credentials(principal_id) ON DELETE CASCADE, capability TEXT NOT NULL CHECK (capability IN ('organizations.create', 'organization_roles.assign')), PRIMARY KEY (principal_id, capability));",
+].join("\n");
+const MIGRATION_6 = [
+  "CREATE TABLE human_global_grants_v6 (principal_id TEXT NOT NULL REFERENCES human_credentials(principal_id) ON DELETE CASCADE, capability TEXT NOT NULL CHECK (capability IN ('organizations.read', 'organizations.create', 'organization_roles.assign')), PRIMARY KEY (principal_id, capability));",
+  "INSERT INTO human_global_grants_v6(principal_id, capability) SELECT principal_id, capability FROM human_global_grants;",
+  "DROP TABLE human_global_grants;",
+  "ALTER TABLE human_global_grants_v6 RENAME TO human_global_grants;",
+].join("\n");
+const MIGRATION_7 = [
+  "CREATE TABLE organization_role_assignments_v7 (id TEXT PRIMARY KEY, organization_id TEXT NOT NULL REFERENCES organizations(id), principal_id TEXT NOT NULL REFERENCES principals(id), role_name TEXT NOT NULL CHECK (role_name IN ('CEO', 'INTERNET_RESEARCH_AGENT')), assigned_by_principal_id TEXT NOT NULL REFERENCES principals(id), created_at TEXT NOT NULL, revoked_at TEXT);",
+  "INSERT INTO organization_role_assignments_v7(id, organization_id, principal_id, role_name, assigned_by_principal_id, created_at, revoked_at) SELECT id, organization_id, principal_id, role_name, assigned_by_principal_id, created_at, revoked_at FROM organization_role_assignments;",
+  "DROP TABLE organization_role_assignments;",
+  "ALTER TABLE organization_role_assignments_v7 RENAME TO organization_role_assignments;",
+  "CREATE UNIQUE INDEX organization_one_active_role_idx ON organization_role_assignments (organization_id, role_name) WHERE revoked_at IS NULL;",
+  "CREATE INDEX organization_role_assignments_principal_idx ON organization_role_assignments (principal_id, organization_id);",
+].join("\n");
+const MIGRATION_8 = [
+  "CREATE TABLE organization_role_assignments_v8 (id TEXT PRIMARY KEY, organization_id TEXT NOT NULL REFERENCES organizations(id), principal_id TEXT NOT NULL REFERENCES principals(id), role_name TEXT NOT NULL CHECK (role_name IN ('CEO', 'INTERNET_RESEARCH_AGENT', 'SECURITY_AGENT')), assigned_by_principal_id TEXT NOT NULL REFERENCES principals(id), created_at TEXT NOT NULL, revoked_at TEXT);",
+  "INSERT INTO organization_role_assignments_v8(id, organization_id, principal_id, role_name, assigned_by_principal_id, created_at, revoked_at) SELECT id, organization_id, principal_id, role_name, assigned_by_principal_id, created_at, revoked_at FROM organization_role_assignments;",
+  "DROP TABLE organization_role_assignments;",
+  "ALTER TABLE organization_role_assignments_v8 RENAME TO organization_role_assignments;",
+  "CREATE UNIQUE INDEX organization_one_active_role_idx ON organization_role_assignments (organization_id, role_name) WHERE revoked_at IS NULL;",
+  "CREATE INDEX organization_role_assignments_principal_idx ON organization_role_assignments (principal_id, organization_id);",
 ].join("\n");
 
 class HttpError extends Error {
@@ -170,11 +206,18 @@ function parseReviewerCredentials(raw) {
       seenProjects.add(grant.projectId);
       return { projectId: grant.projectId, capabilities };
     });
+    const globalCapabilities = row.globalCapabilities ?? [];
+    if (!Array.isArray(globalCapabilities) ||
+        globalCapabilities.some((capability) => !HUMAN_GLOBAL_CAPABILITIES.has(capability)) ||
+        new Set(globalCapabilities).size !== globalCapabilities.length) {
+      throw new Error("Invalid reviewer global capability grant.");
+    }
     return {
       tokenHash,
       principalId: row.principalId,
       displayName: row.displayName,
       projectGrants,
+      globalCapabilities,
     };
   });
 }
@@ -227,25 +270,65 @@ function openDatabase(path, credentials, reviewerCredentials, projectCatalog) {
       db.exec(MIGRATION_4);
       db.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (4, ?)").run(new Date().toISOString());
     }
+    if (!db.prepare("SELECT 1 FROM schema_migrations WHERE version = 5").get()) {
+      db.exec(MIGRATION_5);
+      const projectColumns = db.prepare("PRAGMA table_info(projects)").all().map((column) => column.name);
+      if (!projectColumns.includes("organization_id")) {
+        db.exec("ALTER TABLE projects ADD COLUMN organization_id TEXT REFERENCES organizations(id)");
+      }
+      const oldOrganizations = db.prepare("SELECT DISTINCT organization_name FROM projects ORDER BY organization_name COLLATE NOCASE").all();
+      const findOrganization = db.prepare("SELECT id FROM organizations WHERE name = ? COLLATE NOCASE");
+      const insertLegacyOrganization = db.prepare("INSERT OR IGNORE INTO organizations(id, name, created_at) VALUES (?, ?, ?)");
+      const linkProjects = db.prepare("UPDATE projects SET organization_id = ? WHERE organization_name = ? COLLATE NOCASE AND organization_id IS NULL");
+      for (const row of oldOrganizations) {
+        const existing = findOrganization.get(row.organization_name);
+        const organizationId = existing?.id ?? "legacy-" + createHash("sha256").update(row.organization_name, "utf8").digest("hex").slice(0, 32);
+        insertLegacyOrganization.run(organizationId, row.organization_name, new Date().toISOString());
+        linkProjects.run(findOrganization.get(row.organization_name).id, row.organization_name);
+      }
+      db.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (5, ?)").run(new Date().toISOString());
+    }
+    if (!db.prepare("SELECT 1 FROM schema_migrations WHERE version = 6").get()) {
+      db.exec(MIGRATION_6);
+      db.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (6, ?)").run(new Date().toISOString());
+    }
+    if (!db.prepare("SELECT 1 FROM schema_migrations WHERE version = 7").get()) {
+      db.exec(MIGRATION_7);
+      db.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (7, ?)").run(new Date().toISOString());
+    }
+    if (!db.prepare("SELECT 1 FROM schema_migrations WHERE version = 8").get()) {
+      db.exec(MIGRATION_8);
+      db.prepare("INSERT INTO schema_migrations(version, applied_at) VALUES (8, ?)").run(new Date().toISOString());
+    }
 
     const insertPrincipal = db.prepare("INSERT INTO principals(id, kind, display_name) VALUES (?, 'agent', ?) ON CONFLICT(id) DO UPDATE SET display_name = excluded.display_name WHERE principals.kind = 'agent'");
     const getPrincipal = db.prepare("SELECT kind FROM principals WHERE id = ?");
     const upsertCredential = db.prepare("INSERT INTO agent_credentials(token_sha256, principal_id, agent_id, enabled) VALUES (?, ?, ?, 1) ON CONFLICT(agent_id) DO UPDATE SET token_sha256 = excluded.token_sha256, principal_id = excluded.principal_id, enabled = 1");
     const projectExists = db.prepare("SELECT 1 FROM projects WHERE id = ?");
-    const insertProject = db.prepare("INSERT INTO projects(id, organization_name, name) VALUES (?, ?, ?) ON CONFLICT(id) DO NOTHING");
-    const getProject = db.prepare("SELECT organization_name, name FROM projects WHERE id = ?");
+    const insertProject = db.prepare("INSERT INTO projects(id, organization_name, name, organization_id) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO NOTHING");
+    const getProject = db.prepare("SELECT organization_name, name, organization_id FROM projects WHERE id = ?");
+    const findOrganization = db.prepare("SELECT id FROM organizations WHERE name = ? COLLATE NOCASE");
+    const insertCatalogOrganization = db.prepare("INSERT OR IGNORE INTO organizations(id, name, created_at) VALUES (?, ?, ?)");
     const insertGrant = db.prepare("INSERT INTO agent_project_grants(agent_id, project_id, capability) VALUES (?, ?, ?)");
     const upsertHumanCredential = db.prepare("INSERT INTO human_credentials(token_sha256, principal_id, enabled) VALUES (?, ?, 1) ON CONFLICT(principal_id) DO UPDATE SET token_sha256 = excluded.token_sha256, enabled = 1");
     const insertHumanGrant = db.prepare("INSERT INTO human_project_grants(principal_id, project_id, capability) VALUES (?, ?, ?)");
+    const insertHumanGlobalGrant = db.prepare("INSERT INTO human_global_grants(principal_id, capability) VALUES (?, ?)");
 
     db.prepare("UPDATE agent_credentials SET enabled = 0").run();
     db.prepare("DELETE FROM agent_project_grants").run();
     db.prepare("UPDATE human_credentials SET enabled = 0").run();
     db.prepare("DELETE FROM human_project_grants").run();
+    db.prepare("DELETE FROM human_global_grants").run();
     for (const project of projectCatalog) {
-      insertProject.run(project.id, project.organizationName, project.name);
+      let organization = findOrganization.get(project.organizationName);
+      if (!organization) {
+        const organizationId = "catalog-" + createHash("sha256").update(project.organizationName.toLowerCase(), "utf8").digest("hex").slice(0, 32);
+        insertCatalogOrganization.run(organizationId, project.organizationName, new Date().toISOString());
+        organization = findOrganization.get(project.organizationName);
+      }
+      insertProject.run(project.id, project.organizationName, project.name, organization.id);
       const stored = getProject.get(project.id);
-      if (stored.organization_name !== project.organizationName || stored.name !== project.name) {
+      if (stored.organization_name !== project.organizationName || stored.name !== project.name || stored.organization_id !== organization.id) {
         throw new Error("Configured project conflicts with an existing project; project metadata is immutable in startup configuration.");
       }
     }
@@ -267,6 +350,7 @@ function openDatabase(path, credentials, reviewerCredentials, projectCatalog) {
         throw new Error("Configured reviewer principal has a non-human kind.");
       }
       upsertHumanCredential.run(row.tokenHash, row.principalId);
+      for (const capability of row.globalCapabilities) insertHumanGlobalGrant.run(row.principalId, capability);
       for (const grant of row.projectGrants) {
         if (!projectExists.get(grant.projectId)) throw new Error("Reviewer grant references an unknown project.");
         for (const capability of grant.capabilities) insertHumanGrant.run(row.principalId, grant.projectId, capability);
@@ -319,7 +403,18 @@ function authenticateReviewer(request, db) {
 function isAllowedLocalOrigin(request) {
   const origin = request.headers.origin;
   if (origin === undefined) return true;
-  return origin === "http://127.0.0.1:" + port || origin === "http://localhost:" + port;
+  let parsedOrigin;
+  let host;
+  try {
+    parsedOrigin = new URL(origin);
+    host = new URL("http://" + (request.headers.host ?? ""));
+  } catch {
+    return false;
+  }
+  const loopbacks = new Set(["127.0.0.1", "localhost", "[::1]"]);
+  return parsedOrigin.protocol === "http:" && parsedOrigin.origin === origin &&
+    host.protocol === "http:" && loopbacks.has(host.hostname) &&
+    loopbacks.has(parsedOrigin.hostname) && parsedOrigin.host === host.host;
 }
 
 function reviewerLoginPeer(request) {
@@ -678,6 +773,203 @@ async function submitTaskProposal(request, response, db, principal) {
   }
 }
 
+function listOrganizations(response, db, principal) {
+  const grant = db.prepare("SELECT 1 FROM human_global_grants WHERE principal_id = ? AND capability = ?")
+    .get(principal.principalId, ORGANIZATION_READ_CAPABILITY);
+  if (!grant) return sendJson(response, 403, { error: "organization_scope_denied" });
+  const rows = db.prepare("SELECT o.id, o.name, o.created_at AS createdAt, ra.role_name AS roleName, ra.principal_id AS principalId, p.display_name AS displayName FROM organizations AS o LEFT JOIN organization_role_assignments AS ra ON ra.organization_id = o.id AND ra.revoked_at IS NULL LEFT JOIN principals AS p ON p.id = ra.principal_id ORDER BY o.name COLLATE NOCASE, o.id, ra.role_name, p.display_name COLLATE NOCASE")
+    .all();
+  const organizations = new Map();
+  for (const row of rows) {
+    let organization = organizations.get(row.id);
+    if (!organization) {
+      organization = { id: row.id, name: row.name, createdAt: row.createdAt, roles: [] };
+      organizations.set(row.id, organization);
+    }
+    if (row.roleName) {
+      const role = { roleName: row.roleName, principalId: row.principalId, displayName: row.displayName };
+      organization.roles.push(role);
+      if (row.roleName === "CEO") {
+        organization.ceoPrincipalId = row.principalId;
+        organization.ceoDisplayName = row.displayName;
+      }
+    }
+  }
+  return sendJson(response, 200, { items: [...organizations.values()] });
+}
+
+async function assignOrganizationRole(request, response, db, principal, organizationId) {
+  let transactionOpen = false;
+  try {
+    const input = await readJsonBody(request);
+    if (Object.keys(input).some((key) => !new Set(["principalId", "displayName", "roleName"]).has(key)) ||
+        !isSafeId(input.principalId) || typeof input.displayName !== "string" ||
+        input.displayName.trim().length === 0 || input.displayName.trim().length > 200 ||
+        /[\u0000-\u001f\u007f]/.test(input.displayName) ||
+        !ORGANIZATION_ASSIGNABLE_ROLES.has(input.roleName)) {
+      throw new HttpError(400, "invalid_organization_role");
+    }
+    const displayName = input.displayName.trim();
+    db.exec("BEGIN IMMEDIATE");
+    transactionOpen = true;
+    const grant = db.prepare("SELECT 1 FROM human_global_grants WHERE principal_id = ? AND capability = ?")
+      .get(principal.principalId, ORGANIZATION_ROLE_ASSIGN_CAPABILITY);
+    if (!grant) throw new HttpError(403, "organization_scope_denied");
+    const organization = db.prepare("SELECT id, name FROM organizations WHERE id = ?").get(organizationId);
+    if (!organization) throw new HttpError(404, "organization_not_found");
+
+    const knownPrincipal = db.prepare("SELECT id, kind, display_name AS displayName FROM principals WHERE id = ?").get(input.principalId);
+    if (knownPrincipal && (knownPrincipal.kind !== "agent" || knownPrincipal.displayName !== displayName)) {
+      throw new HttpError(409, "principal_identity_conflict");
+    }
+    if (!knownPrincipal) {
+      db.prepare("INSERT INTO principals(id, kind, display_name) VALUES (?, 'agent', ?)")
+        .run(input.principalId, displayName);
+    }
+
+    const activeAssignment = db.prepare("SELECT id, principal_id AS principalId FROM organization_role_assignments WHERE organization_id = ? AND role_name = ? AND revoked_at IS NULL")
+      .get(organizationId, input.roleName);
+    if (activeAssignment) {
+      if (activeAssignment.principalId !== input.principalId) throw new HttpError(409, "organization_role_occupied");
+      db.exec("COMMIT");
+      transactionOpen = false;
+      return sendJson(response, 200, {
+        organization: { id: organization.id, name: organization.name },
+        roleAssignment: { roleName: input.roleName, principalId: input.principalId, displayName },
+        status: "unchanged",
+      });
+    }
+
+    const now = new Date().toISOString();
+    db.prepare("INSERT INTO organization_role_assignments (id, organization_id, principal_id, role_name, assigned_by_principal_id, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(randomUUID(), organizationId, input.principalId, input.roleName, principal.principalId, now);
+    recordActivity(db, {
+      actorPrincipalId: principal.principalId,
+      action: "human.organization.role.assign",
+      targetType: "organization",
+      targetId: organizationId,
+      outcome: "completed",
+      metadata: { roleName: input.roleName, principalId: input.principalId },
+    });
+    db.exec("COMMIT");
+    transactionOpen = false;
+    return sendJson(response, 201, {
+      organization: { id: organization.id, name: organization.name },
+      roleAssignment: { roleName: input.roleName, principalId: input.principalId, displayName },
+      status: "assigned",
+    });
+  } catch (error) {
+    request.resume();
+    if (transactionOpen) {
+      try { db.exec("ROLLBACK"); } catch {}
+    }
+    const status = error instanceof HttpError ? error.status : 500;
+    const code = error instanceof HttpError ? error.code : "organization_role_assignment_failed";
+    return sendJson(response, status, { error: code });
+  }
+}
+
+async function createOrganization(request, response, db, principal) {
+  let targetId = null;
+  let transactionOpen = false;
+  try {
+    const input = await readJsonBody(request);
+    if (Object.keys(input).some((key) => !new Set(["name", "ceoPrincipalId", "idempotencyKey"]).has(key)) ||
+        typeof input.name !== "string" || input.name.trim().length === 0 || input.name.trim().length > 200 ||
+        /[\u0000-\u001f\u007f]/.test(input.name) || !isSafeId(input.ceoPrincipalId) ||
+        typeof input.idempotencyKey !== "string" || !/^[a-zA-Z0-9._:-]{8,128}$/.test(input.idempotencyKey)) {
+      throw new HttpError(400, "invalid_organization");
+    }
+    const name = input.name.trim();
+    const requestSha256 = createHash("sha256")
+      .update(JSON.stringify({ name, ceoPrincipalId: input.ceoPrincipalId }), "utf8")
+      .digest("hex");
+
+    db.exec("BEGIN IMMEDIATE");
+    transactionOpen = true;
+    const createGrant = db.prepare("SELECT 1 FROM human_global_grants WHERE principal_id = ? AND capability = ?")
+      .get(principal.principalId, ORGANIZATION_CREATE_CAPABILITY);
+    const roleGrant = db.prepare("SELECT 1 FROM human_global_grants WHERE principal_id = ? AND capability = ?")
+      .get(principal.principalId, ORGANIZATION_ROLE_ASSIGN_CAPABILITY);
+    if (!createGrant || !roleGrant) throw new HttpError(403, "organization_scope_denied");
+
+    const prior = db.prepare("SELECT id, name, create_request_sha256 FROM organizations WHERE created_by_principal_id = ? AND create_idempotency_key = ?")
+      .get(principal.principalId, input.idempotencyKey);
+    if (prior) {
+      if (prior.create_request_sha256 !== requestSha256) throw new HttpError(409, "idempotency_conflict");
+      const assignment = db.prepare("SELECT principal_id FROM organization_role_assignments WHERE organization_id = ? AND role_name = 'CEO' AND revoked_at IS NULL")
+        .get(prior.id);
+      if (!assignment || assignment.principal_id !== input.ceoPrincipalId) throw new HttpError(409, "idempotency_conflict");
+      recordActivity(db, {
+        actorPrincipalId: principal.principalId,
+        action: "human.organization.create",
+        targetType: "organization",
+        targetId: prior.id,
+        outcome: "idempotent_replay",
+        metadata: { role: "CEO", ceoPrincipalId: assignment.principal_id },
+      });
+      db.exec("COMMIT");
+      transactionOpen = false;
+      return sendJson(response, 200, {
+        organization: { id: prior.id, name: prior.name },
+        roleAssignment: { role: "CEO", principalId: assignment.principal_id },
+      });
+    }
+
+    const activePrincipal = db.prepare("SELECT p.id FROM principals AS p LEFT JOIN agent_credentials AS a ON a.principal_id = p.id AND a.enabled = 1 LEFT JOIN human_credentials AS h ON h.principal_id = p.id AND h.enabled = 1 WHERE p.id = ? AND ((p.kind = 'agent' AND a.principal_id IS NOT NULL) OR (p.kind = 'human' AND h.principal_id IS NOT NULL))")
+      .get(input.ceoPrincipalId);
+    if (!activePrincipal) throw new HttpError(404, "principal_not_found");
+    if (db.prepare("SELECT 1 FROM organizations WHERE name = ? COLLATE NOCASE").get(name)) {
+      throw new HttpError(409, "organization_name_conflict");
+    }
+
+    const organizationId = randomUUID();
+    targetId = organizationId;
+    const now = new Date().toISOString();
+    db.prepare("INSERT INTO organizations (id, name, created_by_principal_id, create_idempotency_key, create_request_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(organizationId, name, principal.principalId, input.idempotencyKey, requestSha256, now);
+    db.prepare("INSERT INTO organization_role_assignments (id, organization_id, principal_id, role_name, assigned_by_principal_id, created_at) VALUES (?, ?, ?, 'CEO', ?, ?)")
+      .run(randomUUID(), organizationId, input.ceoPrincipalId, principal.principalId, now);
+    recordActivity(db, {
+      actorPrincipalId: principal.principalId,
+      action: "human.organization.create",
+      targetType: "organization",
+      targetId: organizationId,
+      outcome: "completed",
+      metadata: { role: "CEO", ceoPrincipalId: input.ceoPrincipalId },
+    });
+    db.exec("COMMIT");
+    transactionOpen = false;
+    return sendJson(response, 201, {
+      organization: { id: organizationId, name },
+      roleAssignment: { role: "CEO", principalId: input.ceoPrincipalId },
+    });
+  } catch (error) {
+    request.resume();
+    if (transactionOpen) {
+      try { db.exec("ROLLBACK"); } catch {}
+      transactionOpen = false;
+    }
+    const status = error instanceof HttpError ? error.status : 500;
+    const code = error instanceof HttpError ? error.code : "organization_create_failed";
+    try {
+      db.exec("BEGIN IMMEDIATE");
+      recordActivity(db, {
+        actorPrincipalId: principal.principalId,
+        action: "human.organization.create",
+        targetType: "organization",
+        targetId,
+        outcome: "denied",
+        metadata: { reason: code },
+      });
+      db.exec("COMMIT");
+    } catch {
+      try { db.exec("ROLLBACK"); } catch {}
+    }
+    return sendJson(response, status, { error: code });
+  }
+}
+
 async function listTaskProposals(response, db, principal, url) {
   const projectId = url.searchParams.get("projectId");
   if (!isSafeId(projectId)) return sendJson(response, 400, { error: "project_required" });
@@ -954,7 +1246,7 @@ async function sendReviewerChat(request, response, db, reviewer) {
 }
 
 function createHandler(db) {
-  const listTasks = db.prepare("SELECT tasks.id, tasks.title, tasks.status, projects.name AS projectName FROM tasks INNER JOIN projects ON projects.id = tasks.project_id WHERE tasks.assignee_agent_id = ? ORDER BY tasks.created_at DESC, tasks.id ASC LIMIT ?");
+  const listTasks = db.prepare("SELECT tasks.id, tasks.title, tasks.status, tasks.project_id AS projectId, tasks.version, projects.name AS projectName FROM tasks INNER JOIN projects ON projects.id = tasks.project_id WHERE tasks.assignee_agent_id = ? ORDER BY tasks.created_at DESC, tasks.id ASC LIMIT ?");
 
   return async (request, response) => {
     if (request.method === "GET" && request.url === "/healthz") {
@@ -982,22 +1274,30 @@ function createHandler(db) {
     const isReviewerAgentList = request.method === "GET" && url.pathname === "/api/v1/human/agents";
     const isReviewerChatList = request.method === "GET" && url.pathname === "/api/v1/human/chat";
     const isReviewerChatSend = request.method === "POST" && url.pathname === "/api/v1/human/chat";
+    const isOrganizationList = request.method === "GET" && url.pathname === "/api/v1/human/organizations";
+    const isOrganizationCreate = request.method === "POST" && url.pathname === "/api/v1/human/organizations";
+    const organizationRoleAssignMatch = request.method === "POST"
+      ? /^\/api\/v1\/human\/organizations\/([a-zA-Z0-9._:-]{1,128})\/roles$/.exec(url.pathname)
+      : null;
     const decisionMatch = request.method === "POST"
       ? /^\/api\/v1\/human\/task-proposals\/([a-zA-Z0-9._:-]{1,128})\/decision$/.exec(url.pathname)
       : null;
     if (!isTaskList && !isTaskProposal && !isReviewerSessionStart && !isReviewerSessionEnd && !isReviewerProjectList &&
-        !isReviewerProposalList && !isReviewerAgentList && !isReviewerChatList && !isReviewerChatSend && !decisionMatch) {
+        !isReviewerProposalList && !isReviewerAgentList && !isReviewerChatList && !isReviewerChatSend && !isOrganizationList && !isOrganizationCreate && !organizationRoleAssignMatch && !decisionMatch) {
       return sendJson(response, 404, { error: "not_found" });
     }
 
     if (isReviewerSessionStart) return startReviewerSession(request, response, db);
     if (isReviewerSessionEnd) return endReviewerSession(request, response);
-    if (isReviewerProjectList || isReviewerProposalList || isReviewerAgentList || isReviewerChatList || isReviewerChatSend || decisionMatch) {
-      const reviewer = requireReviewerSession(request, response, Boolean(decisionMatch) || isReviewerChatSend);
+    if (isReviewerProjectList || isReviewerProposalList || isReviewerAgentList || isReviewerChatList || isReviewerChatSend || isOrganizationList || isOrganizationCreate || organizationRoleAssignMatch || decisionMatch) {
+      const reviewer = requireReviewerSession(request, response, Boolean(decisionMatch) || isReviewerChatSend || isOrganizationCreate || Boolean(organizationRoleAssignMatch));
       if (!reviewer) return;
+      if (isOrganizationList) return listOrganizations(response, db, reviewer);
+      if (isOrganizationCreate) return createOrganization(request, response, db, reviewer);
+      if (organizationRoleAssignMatch) return assignOrganizationRole(request, response, db, reviewer, organizationRoleAssignMatch[1]);
       if (isReviewerProjectList) {
-        const projects = db.prepare("SELECT p.id, p.organization_name AS organizationName, p.name, COUNT(DISTINCT tp.id) AS pendingCount, GROUP_CONCAT(DISTINCT g.capability) AS capabilities FROM human_project_grants AS g INNER JOIN projects AS p ON p.id = g.project_id LEFT JOIN task_proposals AS tp ON tp.project_id = p.id AND tp.status = 'pending' WHERE g.principal_id = ? AND g.capability IN (?, ?) GROUP BY p.id, p.organization_name, p.name ORDER BY p.organization_name COLLATE NOCASE, p.name COLLATE NOCASE, p.id")
-          .all(reviewer.principalId, REVIEW_CAPABILITY, CHAT_CAPABILITY);
+        const projects = db.prepare("SELECT p.id, p.organization_id AS organizationId, p.organization_name AS organizationName, p.name, COUNT(DISTINCT tp.id) AS pendingCount, (SELECT GROUP_CONCAT(grant.capability) FROM human_project_grants AS grant WHERE grant.principal_id = ? AND grant.project_id = p.id) AS capabilities FROM projects AS p LEFT JOIN task_proposals AS tp ON tp.project_id = p.id AND tp.status = 'pending' WHERE EXISTS (SELECT 1 FROM human_project_grants AS review_grant WHERE review_grant.principal_id = ? AND review_grant.project_id = p.id AND review_grant.capability = ?) GROUP BY p.id, p.organization_id, p.organization_name, p.name ORDER BY p.organization_name COLLATE NOCASE, p.name COLLATE NOCASE, p.id")
+          .all(reviewer.principalId, reviewer.principalId, REVIEW_CAPABILITY);
         return sendJson(response, 200, { items: projects.map((project) => ({ ...project, capabilities: project.capabilities.split(",").sort() })) });
       }
       if (isReviewerProposalList) return listTaskProposals(response, db, reviewer, url);
@@ -1040,6 +1340,8 @@ function createHandler(db) {
       id: row.id,
       title: row.title,
       status: row.status,
+      projectId: row.projectId,
+      version: row.version,
       projectName: row.projectName,
     }));
     return sendJson(response, 200, { items });
