@@ -322,7 +322,7 @@ function openDatabase(path, credentials, reviewerCredentials, projectCatalog) {
     for (const project of projectCatalog) {
       let organization = findOrganization.get(project.organizationName);
       if (!organization) {
-        const organizationId = "catalog-" + createHash("sha256").update(project.organizationName.toLowerCase(), "utf8").digest("hex").slice(0, 32);
+        const organizationId = "catalog-" + createHash("sha256").update(project.organizationName, "utf8").digest("hex").slice(0, 32);
         insertCatalogOrganization.run(organizationId, project.organizationName, new Date().toISOString());
         organization = findOrganization.get(project.organizationName);
       }
