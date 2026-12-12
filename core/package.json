@@ -1,3 +1,5 @@
+Source: Web Fetch
+---
 {
   "name": "@clawclip/core-prototype",
   "version": "0.1.0",
@@ -8,5 +10,8 @@
   },
   "scripts": {
     "start": "node src/server.mjs"
-  }
+  },
+  "license": "MIT"
 }
+
+<<<END_EXTERNAL_UNTRUSTED_CONTENT id="12301f8a2b89afe4"
