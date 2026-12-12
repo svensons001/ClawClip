@@ -1,3 +1,5 @@
+Source: Web Fetch
+---
 # ClawClip
 
 ClawClip is an independently developed organization and project control plane for human and AI teams. It is designed to work alongside OpenClaw: OpenClaw provides agent runtime and tools; ClawClip owns organizational structure, projects, assignments, approvals, and an auditable activity history.
@@ -32,6 +34,7 @@ See [the V1 product specification](docs/PRODUCT_SPEC.md) for proposed scope, saf
 
 ## License
 
-If this change is merged, the repository version from that merge onward will be licensed under the PolyForm Noncommercial License 1.0.0; see [LICENSE](./LICENSE). This is source-available, not an OSI-approved Open Source license. Commercial use requires a separate paid commercial license; contact Sven Hotzkow at svensons001@gmail.com. PolyForm Noncommercial also permits use by the organization types listed in the license regardless of funding source; see the license for exact scope.
+This repository version is licensed under the MIT License; see [LICENSE](./LICENSE).
 
-Earlier revisions retain any rights granted under their then-applicable license. This change does not revoke rights already granted; versions previously offered under MIT remain under their existing MIT grants.
+Earlier revisions remain subject to the licenses under which they were offered. This change does not revoke rights already granted.
+<<<END_EXTERNAL_UNTRUSTED_CONTENT id="b7366832b83f8496"
