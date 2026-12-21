@@ -30,6 +30,10 @@ The V1 scope is in [docs/PRODUCT_SPEC.md](docs/PRODUCT_SPEC.md), with OpenClaw i
 
 See [the V1 product specification](docs/PRODUCT_SPEC.md) for proposed scope, safeguards, import flow, and implementation phases.
 
+## Copilot issue dispatch
+
+Maintainers can inspect the repository's **Actions** tab to review the status of Copilot issue dispatch workflow runs.
+
 ## License
 
 This repository version is licensed under the PolyForm Noncommercial License 1.0.0; see [LICENSE](./LICENSE).
