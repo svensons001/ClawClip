@@ -20,6 +20,7 @@ jobs:
       contents: write
       pull-requests: write
       issues: read
+      actions: read
     steps:
       - name: Wait for confirmed Copilot assignment
         id: verify
@@ -48,6 +49,33 @@ jobs:
           token: ${{ github.token }}
           fetch-depth: 0
 
+      - name: Resolve dispatch run
+        if: steps.verify.outputs.confirmed == 'true'
+        id: dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+          DISPATCH_WORKFLOW: copilot-dispatch.yml
+        shell: bash
+        run: |
+          set -euo pipefail
+          # github.run_id is THIS report run. Resolve the sibling dispatch run:
+          # same issue title, triggered by the same "issues" event, created in
+          # the same window.
+          since="$(date -u -d '25 minutes ago' +%Y-%m-%dT%H:%M:%SZ)"
+          run_id="$(gh api --method GET \
+            "repos/$REPOSITORY/actions/workflows/$DISPATCH_WORKFLOW/runs" \
+            -f event=issues -f per_page=100 -f "created=>=$since" \
+            | jq -r --arg title "$ISSUE_TITLE" \
+              '[.workflow_runs[] | select(.display_title == $title)] | sort_by(.created_at) | if length > 0 then .[-1].id else empty end' \
+            || true)"
+          if [[ -z "$run_id" ]]; then
+            echo "::error::Copilot dispatch run for this issue not found; refusing to write a report with a wrong link."
+            exit 1
+          fi
+          echo "url=$GITHUB_SERVER_URL/$REPOSITORY/actions/runs/$run_id" >> "$GITHUB_OUTPUT"
+
       - name: Create deduplicated draft dispatch report
         if: steps.verify.outputs.confirmed == 'true'
         env:
@@ -55,7 +83,7 @@ jobs:
           ISSUE_NUMBER: ${{ github.event.issue.number }}
           REPOSITORY: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RUN_URL: ${{ steps.dispatch.outputs.url }}
         shell: bash
         run: |
           set -euo pipefail
