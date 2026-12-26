@@ -67,8 +67,8 @@ jobs:
           run_id="$(gh api --method GET \
             "repos/$REPOSITORY/actions/workflows/$DISPATCH_WORKFLOW/runs" \
             -f event=issues -f per_page=100 -f "created=>=$since" \
-            --jq --arg title "$ISSUE_TITLE" \
-              '[.workflow_runs[] | select(.display_title == $title)] | sort_by(.created_at) | last | .id // empty' \
+            | jq -r --arg title "$ISSUE_TITLE" \
+              '[.workflow_runs[] | select(.display_title == $title)] | sort_by(.created_at) | if length > 0 then .[-1].id else empty end' \
             || true)"
           if [[ -z "$run_id" ]]; then
             echo "::error::Copilot dispatch run for this issue not found; refusing to write a report with a wrong link."
